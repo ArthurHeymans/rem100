@@ -928,7 +928,10 @@ mod wasm_app {
                         ui.end_row();
 
                         ui.label("Hardware:");
-                        ui.label(format!("{:?}", info.hw_version));
+                        ui.label(format!(
+                            "{} (0x{:02x})",
+                            info.hw_version, info.hw_version_raw
+                        ));
                         ui.end_row();
 
                         ui.label("MCU Version:");

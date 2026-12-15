@@ -69,8 +69,11 @@ fn set_spi_frequency(flcomp: &mut u32, freq: SpiFrequency) {
 
 /// Set EM100 mode in flash descriptor
 fn set_em100_mode(image: &mut [u8], fcba_offset: usize, em100: &Em100) {
-    if em100.hw_version == HwVersion::Em100ProG2 {
-        println!("Warning: EM100Pro-G2 can run at full speed.");
+    if matches!(
+        em100.hw_version,
+        HwVersion::Em100ProG2 | HwVersion::Em100ProG3
+    ) {
+        println!("Warning: {} can run at full speed.", em100.hw_version);
     }
 
     let flcomp = LittleEndian::read_u32(&image[fcba_offset..]);
