@@ -763,11 +763,11 @@ impl Em100 {
         println!("  5V:          {}mV", info.voltages.v5);
 
         println!("\nFPGA registers:");
-        for i in 0..128 {
+        for (i, register) in info.fpga_registers.iter().enumerate() {
             if i % 8 == 0 {
                 print!("\n  {:04x}: ", i * 2);
             }
-            print!("{:04x} ", info.fpga_registers[i]);
+            print!("{:04x} ", register);
         }
         println!();
 
