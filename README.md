@@ -5,7 +5,9 @@
 - the `em100` Rust library for controlling Dediprog EM100-Pro hardware; and
 - the `rem100` command-line utility built on that library.
 
-It supports both the original EM100-Pro and the newer EM100-Pro-G2.
+It supports the original EM100-Pro, the EM100-Pro-G2 and the EM100-Pro-G3.
+On the EM100-Pro-G3, firmware updates and DPFW firmware export are not
+supported yet; raw firmware dumps are.
 
 The 'em100' device provides a way to emulate a SPI-flash chip. Various connectors are available to allow it to take over from the in-circuit SPI chip so that the SoC sees the em100's internal memory as the contents of the SPI flash. Images can be loaded into the em100 over USB in a few seconds, thus providing a much faster development cycle than is possible by reprogramming the SPI flash each time.
 

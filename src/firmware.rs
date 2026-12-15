@@ -2,7 +2,7 @@
 
 #[cfg(feature = "cli")]
 use crate::chips::get_em100_file;
-use crate::device::{Em100, HwVersion};
+use crate::device::{Em100, HwVersion, SPI_FLASH_M25P16, SPI_FLASH_MX77L12850F};
 use crate::error::{Error, Result};
 use crate::spi;
 #[cfg(feature = "cli")]
@@ -26,6 +26,15 @@ fn put_le32(data: &mut [u8], val: u32) {
     LittleEndian::write_u32(data, val);
 }
 
+/// The EM100Pro-G3 keeps its firmware in a 16 MiB flash whose layout and
+/// update file format are not known yet. Raw dumps work, but DPFW export
+/// and firmware updates are refused rather than risk bricking the device.
+fn g3_firmware_unsupported(operation: &str) -> Error {
+    Error::OperationFailed(format!(
+        "{operation} is not supported on the EM100Pro-G3 yet; use Dediprog's software instead"
+    ))
+}
+
 /// Progress callback type for reporting firmware operations
 pub type FirmwareProgressCallback<'a> = Option<&'a mut dyn FnMut(usize, usize, &str)>;
 
@@ -36,8 +45,8 @@ pub async fn firmware_read(
 ) -> Result<Vec<u8>> {
     let id = spi::get_spi_flash_id(em100).await?;
     let rom_size = match id {
-        0x202015 => 2 * MB,  // M25P16
-        0xc27518 => 16 * MB, // MX77L12850F
+        SPI_FLASH_M25P16 => 2 * MB,
+        SPI_FLASH_MX77L12850F => 16 * MB,
         _ => {
             return Err(Error::InvalidFirmware(format!(
                 "Unknown SPI flash id = {:06x}. Please report",
@@ -74,8 +83,9 @@ pub fn firmware_to_dpfw(em100: &Em100, data: &[u8]) -> Result<Vec<u8>> {
     let hdr_version = match em100.hw_version {
         HwVersion::Em100ProEarly | HwVersion::Em100Pro => 1,
         HwVersion::Em100ProG2 => 2,
+        HwVersion::Em100ProG3 => return Err(g3_firmware_unsupported("DPFW firmware export")),
         _ => {
-            return Err(Error::UnsupportedHardware(em100.hw_version as u8));
+            return Err(Error::UnsupportedHardware(em100.hw_version_raw));
         }
     };
 
@@ -245,8 +255,9 @@ pub fn validate_firmware(em100: &Em100, fw: &[u8]) -> Result<FirmwareInfo> {
                 ));
             }
         }
+        HwVersion::Em100ProG3 => return Err(g3_firmware_unsupported("Firmware update")),
         _ => {
-            return Err(Error::UnsupportedHardware(em100.hw_version as u8));
+            return Err(Error::UnsupportedHardware(em100.hw_version_raw));
         }
     }
 
@@ -398,8 +409,9 @@ pub async fn firmware_update(em100: &mut Em100, filename: &str, verify: bool) ->
         HwVersion::Em100ProG2 => {
             println!("Detected EM100Pro-G2.");
         }
+        HwVersion::Em100ProG3 => return Err(g3_firmware_unsupported("Firmware update")),
         _ => {
-            return Err(Error::UnsupportedHardware(em100.hw_version as u8));
+            return Err(Error::UnsupportedHardware(em100.hw_version_raw));
         }
     }
 
@@ -507,7 +519,7 @@ fn load_auto_firmware(em100: &Em100) -> Result<Vec<u8>> {
             ));
         }
         _ => {
-            return Err(Error::UnsupportedHardware(em100.hw_version as u8));
+            return Err(Error::UnsupportedHardware(em100.hw_version_raw));
         }
     };
 

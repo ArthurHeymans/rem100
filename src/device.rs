@@ -16,18 +16,44 @@ pub const VENDOR_ID: u16 = 0x04b4;
 /// EM100 USB Product ID
 pub const PRODUCT_ID: u16 = 0x1235;
 
+/// On-board SPI flash of the EM100Pro and EM100Pro-G2 (Micron M25P16).
+pub(crate) const SPI_FLASH_M25P16: u32 = 0x202015;
+/// On-board SPI flash of the EM100Pro-G3 (Macronix MX77L12850F).
+pub(crate) const SPI_FLASH_MX77L12850F: u32 = 0xc27518;
+
 /// Hardware versions
+///
+/// The raw hardware version byte read from the device is kept separately
+/// in [`Em100::hw_version_raw`]: the EM100Pro-G3 is not identified by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum HwVersion {
     /// Early EM100Pro (hardware version 0xff)
-    Em100ProEarly = 0xff,
+    Em100ProEarly,
     /// EM100Pro (hardware version 0x04)
-    Em100Pro = 0x04,
+    Em100Pro,
     /// EM100Pro-G2 (hardware version 0x06)
-    Em100ProG2 = 0x06,
+    Em100ProG2,
+    /// EM100Pro-G3 (identified by its MX77L12850F on-board SPI flash)
+    Em100ProG3,
     /// Unknown hardware version
-    Unknown = 0x00,
+    Unknown,
+}
+
+impl HwVersion {
+    /// Identify the hardware from its on-board SPI flash ID and the
+    /// hardware version byte stored in that flash.
+    ///
+    /// The EM100Pro-G3 is the only model with an MX77L12850F (as in
+    /// coreboot's em100); its hardware version byte is not documented, so
+    /// the flash ID takes precedence. Earlier models are told apart by the
+    /// hardware version byte alone.
+    pub fn detect(spi_flash_id: u32, hw_version: u8) -> Self {
+        if spi_flash_id == SPI_FLASH_MX77L12850F {
+            HwVersion::Em100ProG3
+        } else {
+            HwVersion::from(hw_version)
+        }
+    }
 }
 
 impl From<u8> for HwVersion {
@@ -47,6 +73,7 @@ impl std::fmt::Display for HwVersion {
             HwVersion::Em100ProEarly => write!(f, "EM100Pro (early)"),
             HwVersion::Em100Pro => write!(f, "EM100Pro"),
             HwVersion::Em100ProG2 => write!(f, "EM100Pro-G2"),
+            HwVersion::Em100ProG3 => write!(f, "EM100Pro-G3"),
             HwVersion::Unknown => write!(f, "Unknown"),
         }
     }
@@ -93,6 +120,8 @@ pub struct DeviceInfo {
     pub mcu_version: String,
     pub fpga_version: String,
     pub hw_version: HwVersion,
+    /// Hardware version byte as stored on the device
+    pub hw_version_raw: u8,
     pub serial: String,
     pub fpga_voltage: u16,
 }
@@ -135,6 +164,10 @@ pub struct Em100 {
     pub serial_no: u32,
     /// Hardware version
     pub hw_version: HwVersion,
+    /// Hardware version byte as stored on the device
+    pub hw_version_raw: u8,
+    /// ID of the on-board SPI flash holding firmware and device info
+    spi_flash_id: u32,
 }
 
 /// USB endpoint addresses
@@ -187,6 +220,8 @@ impl Em100 {
             fpga: 0,
             serial_no: 0,
             hw_version: HwVersion::Unknown,
+            hw_version_raw: 0,
+            spi_flash_id: 0,
         }
     }
 
@@ -292,8 +327,9 @@ impl Em100 {
     /// Check device status by reading SPI flash ID
     async fn check_status(&mut self) -> Result<bool> {
         let id = crate::spi::get_spi_flash_id(self).await?;
-        // Check for Micron M25P16 or MX77L12850F
-        Ok(id == 0x202015 || id == 0xc27518)
+        self.spi_flash_id = id;
+        // Check for Micron M25P16 (EM100Pro, -G2) or MX77L12850F (-G3)
+        Ok(id == SPI_FLASH_M25P16 || id == SPI_FLASH_MX77L12850F)
     }
 
     /// Get firmware version information
@@ -313,7 +349,8 @@ impl Em100 {
             | (data[4] as u32) << 16
             | (data[3] as u32) << 8
             | data[2] as u32;
-        self.hw_version = HwVersion::from(data[1]);
+        self.hw_version_raw = data[1];
+        self.hw_version = HwVersion::detect(self.spi_flash_id, data[1]);
         Ok(())
     }
 
@@ -658,7 +695,10 @@ impl Em100 {
         let info = self.get_info();
         println!("MCU version: {}", info.mcu_version);
         println!("FPGA version: {}", info.fpga_version);
-        println!("Hardware version: {:?}", info.hw_version);
+        println!(
+            "Hardware version: {} (0x{:02x})",
+            info.hw_version, info.hw_version_raw
+        );
         println!("Serial number: {}", info.serial);
     }
 
@@ -755,7 +795,7 @@ impl Em100 {
                     format!("{}.{:02}", self.fpga >> 8, self.fpga & 0xff)
                 }
             }
-            HwVersion::Em100ProG2 => {
+            HwVersion::Em100ProG2 | HwVersion::Em100ProG3 => {
                 format!("{}.{:03}", (self.fpga >> 8) & 0x7f, self.fpga & 0xff)
             }
             _ => format!("{}.{}", self.fpga >> 8, self.fpga & 0xff),
@@ -765,8 +805,46 @@ impl Em100 {
             mcu_version,
             fpga_version,
             hw_version: self.hw_version,
+            hw_version_raw: self.hw_version_raw,
             serial: self.serial_string(),
             fpga_voltage: if self.fpga & 0x8000 != 0 { 1800 } else { 3300 },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HwVersion, SPI_FLASH_M25P16, SPI_FLASH_MX77L12850F};
+
+    #[test]
+    fn g3_is_identified_by_its_spi_flash() {
+        // Whatever hardware version byte a G3 stores, it must never be
+        // mistaken for an earlier model (and given that model's firmware).
+        for byte in [0x00, 0x04, 0x06, 0x07, 0xff] {
+            assert_eq!(
+                HwVersion::detect(SPI_FLASH_MX77L12850F, byte),
+                HwVersion::Em100ProG3
+            );
+        }
+    }
+
+    #[test]
+    fn earlier_models_are_identified_by_hw_version_byte() {
+        assert_eq!(
+            HwVersion::detect(SPI_FLASH_M25P16, 0xff),
+            HwVersion::Em100ProEarly
+        );
+        assert_eq!(
+            HwVersion::detect(SPI_FLASH_M25P16, 0x04),
+            HwVersion::Em100Pro
+        );
+        assert_eq!(
+            HwVersion::detect(SPI_FLASH_M25P16, 0x06),
+            HwVersion::Em100ProG2
+        );
+        assert_eq!(
+            HwVersion::detect(SPI_FLASH_M25P16, 0x07),
+            HwVersion::Unknown
+        );
     }
 }
